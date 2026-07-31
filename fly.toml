@@ -1,0 +1,63 @@
+# Fly.io config for the Concierge AI voice agent.
+# One app, one image, two process groups:
+#   web    - caller UI + token endpoint (public HTTPS on :8080)
+#   worker - the streaming LiveKit agent (no public ports; dials out to LiveKit Cloud)
+#
+# App names are global; change this if "concierge-voice" is taken:
+#   fly deploy --name concierge-voice-<you>
+app = "concierge-voice"   # change: app names are global
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+# Non-secret configuration only. Secrets go in with `fly secrets set`:
+#   OPENAI_API_KEY, LIVEKIT_API_KEY, LIVEKIT_API_SECRET, SERPAPI_API_KEY
+[env]
+  PROVIDER = "openai"
+  WORKER_ARCHITECTURE = "cascade"
+  WORKER_LLM_MODEL = "gpt-4o-mini"
+  # gpt-4o-transcribe is the most accurate of the three on noisy phone-style
+  # audio; whisper-1 and gpt-4o-mini-transcribe both mangled language names.
+  WORKER_STT_MODEL = "gpt-4o-transcribe"
+  WORKER_TTS_MODEL = "tts-1"
+  WORKER_TTS_VOICE = "alloy"
+  # Project URL is not a secret; the key and secret are (set with `fly secrets set`).
+  LIVEKIT_URL = "wss://YOUR-PROJECT.livekit.cloud"
+  LIVEKIT_ROOM = "concierge-demo-room"
+  # Start on fixtures. Flip to "serpapi" once SERPAPI_API_KEY is set, so a bad
+  # key or an exhausted quota can never be the reason a live call fails.
+  SEARCH_BACKEND = "mock"
+  SEARCH_CACHE_TTL = "600"
+  PORT = "8080"
+
+[processes]
+  web = "python web_server.py"
+  worker = "python agent_worker.py start"
+
+# Public HTTPS, web group only. Fly terminates TLS; the page is served over
+# https:// and the browser then reaches LiveKit Cloud over wss://.
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ["web"]
+
+# The worker holds model state and an open connection per call, so it wants more
+# memory than the web front door. Split the groups if the sizes diverge further.
+# The front door only serves files and mints tokens.
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "1gb"
+  processes = ["web"]
+
+# The worker runs Silero VAD and the local turn-detector model continuously, on
+# every frame of audio. On a shared vCPU that inference fell ~29 seconds behind
+# realtime and never recovered, so the agent stopped hearing the caller and
+# appeared to freeze mid-call. Voice needs a dedicated core.
+[[vm]]
+  size = "performance-1x"
+  memory = "2gb"
+  processes = ["worker"]

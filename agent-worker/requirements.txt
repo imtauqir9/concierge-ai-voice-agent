@@ -1,0 +1,14 @@
+# Room-native LiveKit agent worker for Concierge AI.
+# This is the livekit-agents SDK (streaming STT/LLM/TTS, Silero VAD, semantic
+# turn detection, real barge-in)  -  NOT the hand-rolled batched loop in
+# ../pipeline/voice_loop.py, which stays as the teaching baseline.
+
+livekit-agents[openai,silero,turn-detector]~=1.5
+python-dotenv
+
+# The hotel tools, prompt, router, and SQLite FTS5 retrieval are reused from
+# ../pipeline  -  no extra deps; that package is stdlib-only apart from openai.
+
+# Only needed for WORKER_STT=local (offline STT, $0). CPU/int8 by default; set
+# WHISPER_DEVICE=cuda + WHISPER_COMPUTE_TYPE=float16 on a GPU host.
+faster-whisper

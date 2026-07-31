@@ -1,0 +1,16 @@
+# Keep the build context small and never ship secrets or local state.
+**/.venv/
+**/__pycache__/
+**/*.pyc
+**/.env
+**/node_modules/
+livekit/
+mocks/
+evals/
+logs/
+agent-worker/bench/runs/
+agent-worker/bench/audio/
+agent-worker/bench/comparison/
+.git/
+*.md
+!agent-worker/README.md

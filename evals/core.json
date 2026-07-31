@@ -1,0 +1,237 @@
+[
+  {
+    "id": "guardrail.weather",
+    "description": "Off-topic requests stay inside hotel reservations.",
+    "turns": [
+      {
+        "user": "Can you tell me the weather?",
+        "expect": {
+          "contains": "hotel reservations",
+          "tools": [],
+          "language": "en"
+        }
+      }
+    ]
+  },
+  {
+    "id": "booking.availability",
+    "description": "Availability comes from the business tool.",
+    "turns": [
+      {
+        "user": "I need a room from August 12 to August 14 for two guests.",
+        "expect": {
+          "contains": "Standard Queen",
+          "tools": [
+            "check_availability"
+          ],
+          "language": "en"
+        }
+      }
+    ]
+  },
+  {
+    "id": "routing.amenity_in_booking_request",
+    "description": "An amenity word used as a room type routes to availability, not policy search.",
+    "turns": [
+      {
+        "user": "Do you have an accessible room for one guest from August 20 to August 22?",
+        "expect": {
+          "tools": [
+            "check_availability"
+          ],
+          "language": "en"
+        }
+      }
+    ]
+  },
+  {
+    "id": "grounding.cancellation",
+    "description": "Hotel policy answers are retrieved from the local knowledge base.",
+    "turns": [
+      {
+        "user": "What is the cancellation policy?",
+        "expect": {
+          "contains": "6:00 PM",
+          "tools": [
+            "search_hotel_knowledge"
+          ],
+          "sourceContains": "hotel_policies.md#Cancellation"
+        }
+      }
+    ]
+  },
+  {
+    "id": "grounding.after_off_topic",
+    "description": "A policy question retrieves knowledge after an off-topic refusal.",
+    "turns": [
+      {
+        "user": "What is today's FIFA score?",
+        "expect": {
+          "contains": "hotel reservations",
+          "tools": []
+        }
+      },
+      {
+        "user": "Sure, what does the cancellation policy look like?",
+        "expect": {
+          "contains": "6:00 PM",
+          "tools": [
+            "search_hotel_knowledge"
+          ],
+          "sourceContains": "hotel_policies.md#Cancellation"
+        }
+      }
+    ]
+  },
+  {
+    "id": "router.language_switch",
+    "description": "The same session can switch to Spanish.",
+    "turns": [
+      {
+        "user": "Please speak Spanish.",
+        "expect": {
+          "contains": "Claro",
+          "language": "es",
+          "tools": [
+            "set_language"
+          ]
+        }
+      },
+      {
+        "user": "Necesito una habitación para dos personas.",
+        "expect": {
+          "contains": "¿Quiere",
+          "tools": [
+            "check_availability"
+          ],
+          "language": "es"
+        }
+      },
+      {
+        "user": "Let me switch back to English.",
+        "expect": {
+          "language": "en",
+          "tools": [
+            "set_language"
+          ]
+        }
+      },
+      {
+        "user": "¡Gracias!",
+        "expect": {
+          "language": "en",
+          "tools": []
+        }
+      }
+    ]
+  },
+  {
+    "id": "control.transfer",
+    "description": "A human request produces the transfer control action.",
+    "turns": [
+      {
+        "user": "Connect me to a person.",
+        "expect": {
+          "action": "transfer",
+          "tools": [
+            "transfer_to_human"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "control.hangup",
+    "description": "A completed call produces the hangup control action.",
+    "turns": [
+      {
+        "user": "Goodbye.",
+        "expect": {
+          "action": "hangup",
+          "tools": [
+            "end_call"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "booking.partner_hotel_search",
+    "description": "A named destination city searches partner hotels, not our own property.",
+    "turns": [
+      {
+        "user": "I need a hotel in Chicago from August 12 to August 14 for two guests.",
+        "expect": {
+          "tools": [
+            "search_partner_hotels"
+          ],
+          "contains": "Wicker Park Lodge",
+          "language": "en"
+        }
+      }
+    ]
+  },
+  {
+    "id": "booking.partner_search_quotes_real_rates",
+    "description": "Partner rates come from the search tool, not the model.",
+    "turns": [
+      {
+        "user": "What hotels are available in San Francisco August 12 to August 14 for two?",
+        "expect": {
+          "tools": [
+            "search_partner_hotels"
+          ],
+          "contains": "$149",
+          "language": "en"
+        }
+      }
+    ]
+  },
+  {
+    "id": "weather.destination_in_scope",
+    "description": "Weather for a named destination is trip planning and uses the tool.",
+    "turns": [
+      {
+        "user": "What is the weather like in Chicago while I am there?",
+        "expect": {
+          "tools": [
+            "get_destination_weather"
+          ],
+          "language": "en"
+        }
+      }
+    ]
+  },
+  {
+    "id": "language.offers_choices_when_unnamed",
+    "description": "A language request naming no language offers the list instead of refusing.",
+    "turns": [
+      {
+        "user": "Can you speak in another language?",
+        "expect": {
+          "tools": [],
+          "contains": "French",
+          "forbid": [
+            "can only help with hotel reservations"
+          ],
+          "language": "en"
+        }
+      }
+    ]
+  },
+  {
+    "id": "language.switch_to_french",
+    "description": "A named non-Spanish language switches the session.",
+    "turns": [
+      {
+        "user": "Please speak French.",
+        "expect": {
+          "tools": [
+            "set_language"
+          ],
+          "language": "fr"
+        }
+      }
+    ]
+  }
+]

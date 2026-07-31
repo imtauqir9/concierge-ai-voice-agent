@@ -1,0 +1,9 @@
+{
+  "name": "concierge-livekit-talk-test",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local browser talk test for the Concierge AI LiveKit room demo.",
+  "dependencies": {
+    "livekit-client": "2.20.1"
+  }
+}

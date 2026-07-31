@@ -1,0 +1,14 @@
+.DS_Store
+pipeline/.env
+pipeline/.venv/
+livekit/.venv/
+livekit/.env
+livekit/node_modules/
+agent-worker/.venv/
+agent-worker/.env
+agent-worker/bench/runs/
+agent-worker/bench/audio/
+__pycache__/
+*.pyc
+private/
+logs/*.jsonl

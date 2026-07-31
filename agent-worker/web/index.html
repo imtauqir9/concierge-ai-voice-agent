@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Concierge AI - Room-Native Agent</title>
+    <link rel="stylesheet" href="/web/styles.css" />
+  </head>
+  <body>
+    <main>
+      <header class="header">
+        <div>
+          <p class="eyebrow">Room-native LiveKit agent</p>
+          <h1>Concierge AI</h1>
+        </div>
+        <div class="header-state">
+          <span class="pill" id="room-pill">room</span>
+          <span class="pill" id="conn-pill" data-state="idle">Disconnected</span>
+        </div>
+      </header>
+
+      <p class="lede">
+        The browser publishes microphone audio to the room and nothing else.
+        Speech recognition, the language router, tools, retrieval, and speech
+        synthesis all run inside <code>agent_worker.py</code>, which joins as a
+        real participant and publishes its own audio track.
+      </p>
+
+      <section class="controls">
+        <button id="start" class="primary">Start call</button>
+        <button id="mute" disabled>Mute</button>
+        <button id="end" disabled>End call</button>
+        <span class="hint" id="hint">The worker must be running: <code>python agent_worker.py dev</code></span>
+      </section>
+
+      <section class="grid">
+        <article class="panel">
+          <h2>Participants</h2>
+          <ul id="participants" class="participants">
+            <li class="empty">Not connected</li>
+          </ul>
+          <div class="meter" aria-label="Microphone level">
+            <div class="meter-fill" id="mic-level"></div>
+          </div>
+          <p class="meta" id="mic-meta">Microphone idle</p>
+        </article>
+
+        <article class="panel">
+          <h2>Grounding</h2>
+          <ul id="sources" class="sources">
+            <li class="empty">No retrieval yet</li>
+          </ul>
+          <p class="meta">
+            Published by the worker on the <code>concierge.sources</code> data topic
+            when <code>search_hotel_knowledge</code> runs.
+          </p>
+        </article>
+      </section>
+
+      <section class="panel" id="results-panel" hidden>
+        <h2>Hotels <span id="results-city" class="muted-inline"></span></h2>
+        <div id="results" class="results"></div>
+        <div id="map-wrap" class="map-wrap" hidden>
+          <iframe id="map" title="Map of the offered hotels" loading="lazy"></iframe>
+        </div>
+      </section>
+
+      <section class="panel" id="weather-panel" hidden>
+        <h2>Forecast <span id="weather-place" class="muted-inline"></span></h2>
+        <div id="weather" class="weather"></div>
+      </section>
+
+      <section class="panel transcript-panel">
+        <h2>Transcript</h2>
+        <div id="transcript" class="transcript">
+          <p class="empty">Start the call and speak. Interrupt Concierge AI mid-sentence to test barge-in.</p>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Room events</h2>
+        <ul id="events" class="events"></ul>
+      </section>
+    </main>
+    <script type="module" src="/web/caller.js"></script>
+  </body>
+</html>
