@@ -63,6 +63,7 @@ from livekit.agents import (  # noqa: E402
     get_job_context,
 )
 from livekit.plugins import openai, silero  # noqa: E402
+from livekit.plugins.turn_detector.multilingual import MultilingualModel  # noqa: E402
 
 if str(PIPELINE_ROOT) not in sys.path:
     sys.path.insert(0, str(PIPELINE_ROOT))
@@ -109,6 +110,29 @@ _FORCED_RETRIEVAL_DIRECTIVE = (
 )
 
 
+async def _run_tool_offloop(tool: str, args: dict) -> dict:
+    """Run a ../pipeline tool without stalling the session.
+
+    run_tool() is synchronous, and three of its branches do blocking network I/O:
+    search_partner_hotels reaches SerpAPI (httpx timeout 20s), and
+    get_destination_weather makes two sequential Open-Meteo calls (12s each).
+    Called straight from an `async def` tool handler they ran ON the event loop,
+    so for up to ~24 seconds the worker processed no audio frames at all: VAD
+    stopped, barge-in stopped, TTS stopped, and the caller heard an agent that
+    had gone completely dead mid-call. asyncio.to_thread keeps the loop turning.
+
+    Exceptions are converted to a spoken-friendly tool result rather than
+    propagated. A raised tool killed the turn outright  -  the agent simply never
+    replied, which reads to the caller exactly like the freeze above.
+    """
+    try:
+        return await asyncio.to_thread(run_tool, tool, args)
+    except Exception as exc:
+        print(f"  [tool] {tool} FAILED: {type(exc).__name__}: {exc}")
+        return {"result": f"The {tool} lookup failed. Tell the caller you could not "
+                          f"retrieve that right now and offer to help another way."}
+
+
 def _stt():
     """WORKER_STT=openai (default, cloud) or local (faster-whisper, offline, $0).
 
@@ -121,7 +145,11 @@ def _stt():
         import whisper_stt
         return STTStreamAdapter(stt=whisper_stt.STT(), vad=silero.VAD.load())
     return openai.STT(
-        model=os.getenv("WORKER_STT_MODEL", "gpt-4o-mini-transcribe"),
+        # Same default fly.toml already deploys with. It was "-mini-" here, so a
+        # console or local run silently used the weaker transcriber  -  the one
+        # fly.toml's own comment records as mangling language names  -  and the
+        # bugs that turned up in testing were not the ones production had.
+        model=os.getenv("WORKER_STT_MODEL", "gpt-4o-transcribe"),
         # Without this the worker transcribed with no vocabulary hint at all,
         # and a caller answering "Hindi please" came through as "and be
         # pleased"  -  the agent then refused its own menu answer as nonsense.
@@ -186,6 +214,22 @@ def build_session(architecture: str | None = None) -> tuple[AgentSession, str]:
             # the agent stayed effectively uninterruptible while the settings
             # looked correct in the source.
             turn_handling={
+                # Semantic end-of-utterance. requirements.txt already pulls the
+                # turn-detector extra and the Dockerfile pre-downloads the model,
+                # but nothing ever passed it here  -  so the session fell back to
+                # silence-only endpointing. A caller pausing to think mid-sentence
+                # ("I need a room from the twelfth to... the fourteenth") had the
+                # turn closed on them, and STT was handed a fragment. The
+                # multilingual model reads the words, not just the silence, and
+                # keeps the turn open when the sentence is obviously unfinished.
+                # Multilingual, not English: the session switches language
+                # mid-call, so an English-only detector would mis-endpoint every
+                # turn after set_language.
+                "turn_detection": MultilingualModel(),
+                # The detector predicts per turn; these bracket it. min_delay is
+                # the floor after a clear sentence end, max_delay the ceiling
+                # before a trailing-off caller is committed anyway.
+                "endpointing": {"mode": "dynamic", "min_delay": 0.4, "max_delay": 4.0},
                 # Off: on_user_turn_completed injects the forced directives, and
                 # preemptive generation starts the LLM before those land.
                 "preemptive_generation": {"enabled": False},
@@ -193,11 +237,19 @@ def build_session(architecture: str | None = None) -> tuple[AgentSession, str]:
                     "enabled": True,
                     # A hotel agent reads lists aloud, so the caller must be able
                     # to cut in as soon as they have heard enough.
-                    "min_duration": 0.2,
-                    "min_words": 0,
+                    #
+                    # min_words was 0 with min_duration 0.2 and no resume, which
+                    # on a real line meant a cough, a door, or the caller's own
+                    # "mm-hm" killed the reply permanently  -  the agent went
+                    # silent mid-sentence and, with nothing to endpoint, never
+                    # spoke again. That is the "stuck in the room" freeze.
+                    # Requiring one transcribed word means only speech
+                    # interrupts, and resuming recovers when it was noise.
+                    "min_duration": 0.35,
+                    "min_words": 1,
                     "discard_audio_if_uninterruptible": False,
-                    # Never resume a reply the caller deliberately talked over.
-                    "resume_false_interruption": False,
+                    "resume_false_interruption": True,
+                    "false_interruption_timeout": 2.0,
                 },
             },
         ),
@@ -378,7 +430,7 @@ class ConciergeAgent(Agent):
         span = trace.span("retrieval" if tool == "search_hotel_knowledge" else "tools",
                           tool=tool) if trace else _nullcontext()
         with span:
-            result = run_tool(tool, args)
+            result = await _run_tool_offloop(tool, args)
         sources = result.get("sources", [])
         if sources:
             self.last_sources.extend(sources)
@@ -400,6 +452,19 @@ class ConciergeAgent(Agent):
         spoken action land in one record  -  the same schema and destination the
         batched loop writes, so RUNBOOK Stage 7 works for either architecture.
         """
+        # Record any language the reply just OFFERED, so the caller's "yes" on
+        # the next turn resolves to it. _proposed_language was read and cleared
+        # in on_user_turn_completed but never assigned anywhere, so it was always
+        # None: explicit_language_request() got no offer to match, every
+        # accept-the-offer answer was rejected, and the agent asked which
+        # language it should use over and over. This is the missing half.
+        #
+        # Exactly one language, mirroring languages_named_in()'s reason for
+        # existing: when the reply reads the whole menu it names all eleven, and
+        # treating that as an offer let an unrelated later "yes" flip the call.
+        offered = languages_named_in(reply)
+        self._proposed_language = next(iter(offered)) if len(offered) == 1 else None
+
         if not self._trace:
             return
         self._trace.event("assistant.response", text=reply,
@@ -512,7 +577,7 @@ class ConciergeAgent(Agent):
             await self._publish(_PROPERTIES_TOPIC, {"city": city, "searching": True,
                                                     "properties": []})
         self._last_city = city
-        result = run_tool("search_partner_hotels", {
+        result = await _run_tool_offloop("search_partner_hotels", {
             "city": city, "check_in": check_in, "check_out": check_out,
             "guests": guests, "max_price": max_price, "min_rating": min_rating,
         })
@@ -539,7 +604,8 @@ class ConciergeAgent(Agent):
 
         days is how many days of forecast, 1 to 7, defaulting to 3.
         """
-        result = run_tool("get_destination_weather", {"city": city, "days": days})
+        result = await _run_tool_offloop("get_destination_weather",
+                                         {"city": city, "days": days})
         if result.get("days"):
             await self._publish(_WEATHER_TOPIC, {
                 "location": result.get("location"),

@@ -136,6 +136,32 @@ class LanguageGuardTests(unittest.TestCase):
         self.assertGreater(len(languages_named_in(menu)), 1)
         self.assertEqual(len(languages_named_in("Would you like to continue in Urdu?")), 1)
 
+    def test_the_agents_own_reply_records_the_offer(self):
+        """The wiring, not the guard.
+
+        Every other test in this class hand-sets _proposed_language, so the
+        suite passed for months while nothing in the worker ever assigned it:
+        the field went None -> read-and-cleared -> None, the guard had no offer
+        to match, and every "yes" to "continue in Urdu?" was rejected. Drive it
+        the way a call does  -  agent replies, caller answers  -  so the missing
+        half cannot go missing again.
+        """
+        agent = agent_worker.ConciergeAgent()
+        agent.close_turn("Would you like to continue in Urdu?")
+        self.assertEqual(agent._proposed_language, "ur")
+
+        agent._last_user_text = "Yes"
+        _run(_tools(agent)["set_language"](_Ctx(), "ur"))
+        self.assertEqual(agent.current_language, "ur")
+
+    def test_reading_the_menu_aloud_records_no_offer(self):
+        """The end-to-end half of test_reading_the_menu_is_not_an_offer, which
+        only ever checked the helper function."""
+        agent = agent_worker.ConciergeAgent()
+        agent.close_turn("I can assist in English, Spanish, French, German, Italian, "
+                         "Portuguese, Hindi, Arabic, Chinese, Japanese, or Urdu.")
+        self.assertIsNone(agent._proposed_language)
+
     def test_bare_yes_cannot_switch_when_nothing_was_offered(self):
         """An affirmation is only ever a confirmation, never an instruction."""
         agent = agent_worker.ConciergeAgent()
