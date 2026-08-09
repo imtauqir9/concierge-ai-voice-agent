@@ -754,11 +754,60 @@ async def entrypoint(ctx: JobContext) -> None:
         elif role == "user":
             print(f"\nyou>   {text}")
 
+    # Nothing was listening for these, so an STT/LLM/TTS failure surfaced as an
+    # agent that joined the room and then sat there in silence: no greeting, no
+    # answer, no clue why. A wrong or unavailable model name, an expired key, or
+    # a project without the transcribe model enabled all land here, and all of
+    # them look identical from the caller's seat.
+    @session.on("error")
+    def _on_error(ev) -> None:  # noqa: ANN001
+        source = type(getattr(ev, "source", None)).__name__
+        print(f"  [ERROR] {source}: {getattr(ev, 'error', ev)!r}")
+
+    # Where a stalled call actually stopped. user: listening/away, agent:
+    # initializing/idle/listening/thinking/speaking. A call that never leaves
+    # "listening" is not endpointing the turn; one stuck in "thinking" is
+    # waiting on the LLM or a tool.
+    @session.on("agent_state_changed")
+    def _on_agent_state(ev) -> None:  # noqa: ANN001
+        print(f"  [state] agent {getattr(ev, 'old_state', '?')} -> {getattr(ev, 'new_state', '?')}")
+
+    @session.on("user_state_changed")
+    def _on_user_state(ev) -> None:  # noqa: ANN001
+        print(f"  [state] user  {getattr(ev, 'old_state', '?')} -> {getattr(ev, 'new_state', '?')}")
+
+    # Proof the transcriber is alive. Silence here with audio arriving means STT
+    # is the stalled stage, which no other log line distinguishes.
+    @session.on("user_input_transcribed")
+    def _on_transcript(ev) -> None:  # noqa: ANN001
+        final = getattr(ev, "is_final", False)
+        print(f"  [stt] {'final' if final else 'interim'}: {getattr(ev, 'transcript', '')!r}")
+
+    # The caller spoke and STT returned nothing at all. Indistinguishable from a
+    # dead line otherwise, and it is the signature of a transcribe model the
+    # project cannot use  -  the request fails per-utterance, so the agent stays
+    # in the room and simply never answers.
+    @session.on("user_transcription_timeout")
+    def _on_stt_timeout(ev) -> None:  # noqa: ANN001
+        print("  [stt] TIMEOUT - audio arrived but no transcript came back")
+
+    @session.on("close")
+    def _on_close(ev) -> None:  # noqa: ANN001
+        print(f"  [close] session closed: {getattr(ev, 'error', None)!r}")
+
     await session.start(agent=concierge, room=ctx.room)
+    print("  [session] started; generating greeting")
     # Falls back rather than raising: a language with no scripted greeting must
     # not stop the call from starting.
-    await session.generate_reply(
-        instructions=_GREETING.get(concierge.current_language, _GREETING["en"]))
+    #
+    # Guarded because an exception here used to kill the job outright: the agent
+    # was already a room participant, so the caller saw it join and then got
+    # silence, with the real reason confined to the worker's stderr.
+    try:
+        await session.generate_reply(
+            instructions=_GREETING.get(concierge.current_language, _GREETING["en"]))
+    except Exception as exc:
+        print(f"  [ERROR] greeting failed: {type(exc).__name__}: {exc}")
 
 
 if __name__ == "__main__":
