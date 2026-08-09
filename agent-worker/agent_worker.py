@@ -63,7 +63,18 @@ from livekit.agents import (  # noqa: E402
     get_job_context,
 )
 from livekit.plugins import openai, silero  # noqa: E402
-from livekit.plugins.turn_detector.multilingual import MultilingualModel  # noqa: E402
+
+# The local semantic turn detector. livekit.agents.inference.TurnDetector
+# supersedes this in 1.6, but that one is a cloud gateway with a local fallback:
+# a network hop inside the turn loop, on a VM fly.toml sizes specifically to run
+# this model on-box. Staying local  -  but importing defensively, because
+# requirements.txt pins ~=1.5, which floats up to <2.0, and the deprecated path
+# is slated for removal. A detector that cannot be imported must degrade to VAD
+# endpointing, not stop the worker from booting at all.
+try:  # noqa: E402
+    from livekit.plugins.turn_detector.multilingual import MultilingualModel
+except ImportError:  # pragma: no cover - depends on the resolved SDK version
+    MultilingualModel = None
 
 if str(PIPELINE_ROOT) not in sys.path:
     sys.path.insert(0, str(PIPELINE_ROOT))
@@ -108,6 +119,26 @@ _FORCED_RETRIEVAL_DIRECTIVE = (
     "The caller just asked a hotel policy or amenity question. You MUST call "
     "search_hotel_knowledge before answering. Do not answer from memory."
 )
+
+
+def _turn_detection():
+    """Semantic end-of-utterance, or VAD endpointing when it cannot be built.
+
+    MultilingualModel() resolves the job's inference executor at CONSTRUCTION
+    time, so it only works inside a job entrypoint. build_session() is shared
+    with bench/run_bench.py, which has no job  -  building it unguarded there
+    raised "no job context found" and took the entire benchmark down with it.
+    Degrade instead: the bench still measures the cascade it is meant to
+    measure, and only the live worker pays for the model.
+    """
+    if MultilingualModel is None:
+        print("  [turn] turn-detector plugin not installed; VAD endpointing")
+        return "vad"
+    try:
+        return MultilingualModel()
+    except RuntimeError as exc:
+        print(f"  [turn] semantic detector unavailable ({exc}); VAD endpointing")
+        return "vad"
 
 
 async def _run_tool_offloop(tool: str, args: dict) -> dict:
@@ -225,7 +256,7 @@ def build_session(architecture: str | None = None) -> tuple[AgentSession, str]:
                 # Multilingual, not English: the session switches language
                 # mid-call, so an English-only detector would mis-endpoint every
                 # turn after set_language.
-                "turn_detection": MultilingualModel(),
+                "turn_detection": _turn_detection(),
                 # The detector predicts per turn; these bracket it. min_delay is
                 # the floor after a clear sentence end, max_delay the ceiling
                 # before a trailing-off caller is committed anyway.
