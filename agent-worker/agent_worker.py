@@ -350,6 +350,29 @@ class ConciergeAgent(Agent):
         # RUNBOOK Stage 7 reads identically for either architecture.
         self._session_id = f"session-{uuid.uuid4().hex[:12]}"
         self._trace: TurnTrace | None = None
+        # Which arm is running. The two deliver a forced directive differently;
+        # see _directive().
+        self._architecture = os.getenv("WORKER_ARCHITECTURE", "cascade").lower()
+
+    def _directive(self, turn_ctx, new_message, text: str) -> None:
+        """Deliver a forced directive so the model actually receives it.
+
+        Cascade takes it as a system message on the turn. Realtime cannot: the
+        OpenAI plugin syncs the chat context with exclude_instructions=True,
+        which strips every system/developer item before it reaches the API. So
+        on that arm all three directives  -  switch the language, get the
+        weather, retrieve before answering  -  were built, logged to the trace,
+        printed to the console, and then silently dropped. Everything looked
+        correct except the model's input, which is why a language switch under
+        WORKER_ARCHITECTURE=realtime does nothing at all.
+
+        Carried on the user turn instead, which is not filtered. Bracketed so
+        it reads as an instruction rather than as something the caller said.
+        """
+        if self._architecture == "realtime":
+            new_message.content.append(f"[System directive: {text}]")
+        else:
+            turn_ctx.add_message(role="system", content=text)
 
     # --- language state ---
 
@@ -407,7 +430,7 @@ class ConciergeAgent(Agent):
             target, reason = offer, "accepted the offer"
 
         if target:
-            turn_ctx.add_message(role="system", content=(
+            self._directive(turn_ctx, new_message, (
                 f"The caller {reason} {LANGUAGES[target]['name']}. Call set_language with "
                 f"language=\"{target}\" NOW, before replying. Do not ask which language "
                 f"they want  -  they have told you."))
@@ -420,7 +443,7 @@ class ConciergeAgent(Agent):
         asked_weather, city = weather_request_in(self._last_user_text)
         if asked_weather and (city or self._last_city):
             target = city or self._last_city
-            turn_ctx.add_message(role="system", content=(
+            self._directive(turn_ctx, new_message, (
                 f"The caller asked about the weather in {target}. This is trip planning "
                 f"and IS in scope. Call get_destination_weather with city=\"{target}\" NOW. "
                 f"Do not refuse and do not say you only handle reservations."))
@@ -429,7 +452,7 @@ class ConciergeAgent(Agent):
             print(f"  [route] forced get_destination_weather={target}")
 
         if required_tool_for(self._last_user_text, self._partner_hotels):
-            turn_ctx.add_message(role="system", content=_FORCED_RETRIEVAL_DIRECTIVE)
+            self._directive(turn_ctx, new_message, _FORCED_RETRIEVAL_DIRECTIVE)
             self._trace.event("tool.route_selected", tool="search_hotel_knowledge",
                               reason="hotel_knowledge_intent")
             print(f"  [route] forced search_hotel_knowledge  <- {self._last_user_text!r}")

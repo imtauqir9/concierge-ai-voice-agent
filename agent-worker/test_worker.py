@@ -136,6 +136,40 @@ class LanguageGuardTests(unittest.TestCase):
         self.assertGreater(len(languages_named_in(menu)), 1)
         self.assertEqual(len(languages_named_in("Would you like to continue in Urdu?")), 1)
 
+    def test_realtime_carries_the_directive_where_the_model_can_see_it(self):
+        """The realtime plugin syncs its chat context with
+        exclude_instructions=True, which strips every system/developer item
+        before it reaches the API. A directive added as a system message was
+        therefore built, traced, printed, and then discarded - so a language
+        switch on that arm did nothing while every log line said it had worked.
+        """
+        os.environ["WORKER_ARCHITECTURE"] = "realtime"
+        try:
+            agent = agent_worker.ConciergeAgent()
+            ctx = llm.ChatContext.empty()
+            msg = llm.ChatMessage(role="user", content=["Please speak Urdu"])
+            _run(agent.on_user_turn_completed(ctx, msg))
+            # Carried on the user turn, which the plugin does not filter.
+            self.assertTrue(any("set_language" in str(c) for c in msg.content),
+                            f"directive missing from the user turn: {msg.content}")
+            # And NOT as a system item, which would be dropped.
+            self.assertEqual(
+                [i for i in ctx.items
+                 if getattr(i, "role", None) in ("system", "developer")], [])
+        finally:
+            os.environ["WORKER_ARCHITECTURE"] = "cascade"
+
+    def test_cascade_still_uses_a_system_message(self):
+        """The cascade arm is not filtered and must keep the stronger channel."""
+        os.environ["WORKER_ARCHITECTURE"] = "cascade"
+        agent = agent_worker.ConciergeAgent()
+        ctx = llm.ChatContext.empty()
+        msg = llm.ChatMessage(role="user", content=["Please speak Urdu"])
+        _run(agent.on_user_turn_completed(ctx, msg))
+        system = [i for i in ctx.items if getattr(i, "role", None) == "system"]
+        self.assertTrue(system, "cascade lost its system directive")
+        self.assertTrue(any("set_language" in str(getattr(i, "content", "")) for i in system))
+
     def test_the_agents_own_reply_records_the_offer(self):
         """The wiring, not the guard.
 
