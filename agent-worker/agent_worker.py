@@ -57,6 +57,7 @@ from livekit.agents import (  # noqa: E402
     AgentServer,
     AgentSession,
     JobContext,
+    JobProcess,
     RunContext,
     cli,
     function_tool,
@@ -121,6 +122,34 @@ _FORCED_RETRIEVAL_DIRECTIVE = (
 )
 
 
+def _prewarm(proc: JobProcess) -> None:
+    """Load Silero ONCE per process instead of once per call.
+
+    build_session() called silero.VAD.load() inline, so every job paid the
+    model load again  -  and that load happens while the SDK is initializing
+    the job process, under initialize_process_timeout (10s). num_idle_processes
+    is 0 in dev, so EVERY local call is a cold start; in prod it is only cold
+    after a deploy, a restart, or a scale event. Overrun the timeout and the
+    process never finishes initializing, so no agent is ever dispatched into
+    the room: the caller just sits there waiting, and trying again  -  landing
+    on a process that is warm by then  -  works. That is the intermittent
+    no-show, and it is why it happens both locally and on Fly.
+    """
+    proc.userdata["vad"] = silero.VAD.load()
+
+
+def _vad():
+    """The prewarmed Silero if a job process has one, else a fresh load.
+
+    bench/run_bench.py and `console` build sessions with no job process, so
+    falling back keeps both working.
+    """
+    try:
+        return get_job_context().proc.userdata["vad"]
+    except Exception:
+        return silero.VAD.load()
+
+
 def _turn_detection():
     """Semantic end-of-utterance, or VAD endpointing when it cannot be built.
 
@@ -174,7 +203,7 @@ def _stt():
     if os.getenv("WORKER_STT", "openai").lower() == "local":
         from livekit.agents.stt import StreamAdapter as STTStreamAdapter
         import whisper_stt
-        return STTStreamAdapter(stt=whisper_stt.STT(), vad=silero.VAD.load())
+        return STTStreamAdapter(stt=whisper_stt.STT(), vad=_vad())
     return openai.STT(
         # Same default fly.toml already deploys with. It was "-mini-" here, so a
         # console or local run silently used the weaker transcriber  -  the one
@@ -231,7 +260,7 @@ def build_session(architecture: str | None = None) -> tuple[AgentSession, str]:
         return AgentSession(llm=_realtime_llm()), "realtime"
     return (
         AgentSession(
-            vad=silero.VAD.load(),
+            vad=_vad(),
             stt=_stt(),
             llm=openai.LLM(model=os.getenv("WORKER_LLM_MODEL", "gpt-4o-mini")),
             tts=_tts(),
@@ -673,7 +702,14 @@ class ConciergeAgent(Agent):
         return result
 
 
-server = AgentServer()
+# initialize_process_timeout defaults to 10s, and _prewarm loads Silero inside
+# it. Model loading on a cold, shared, or throttled box does not reliably fit in
+# ten seconds, and blowing the budget does not degrade  -  the process never
+# initializes, so nothing is ever dispatched and the caller waits in an empty
+# room. Sixty seconds only ever costs startup time on a process that would
+# otherwise have failed outright.
+server = AgentServer(initialize_process_timeout=60.0)
+server.setup_fnc = _prewarm
 
 
 @server.rtc_session()
