@@ -124,10 +124,21 @@ worker. Each test here corresponds to a regression that actually shipped:
 | `WORKER_REALTIME_VOICE` | `marin` | `realtime` only |
 | `WORKER_LLM_MODEL` | `gpt-4o-mini` | `cascade` only |
 | `WORKER_STT` | `openai` | `local` for offline faster-whisper, $0 |
-| `WORKER_STT_MODEL` | `gpt-4o-mini-transcribe` | |
+| `WORKER_STT_MODEL` | `gpt-live-transcribe` | Must stream; falls back to `gpt-4o-transcribe` |
+| `WORKER_STT_TIMEOUT` | `10` | Seconds of audio with no transcript before it is logged |
+| `WORKER_STALL_SECONDS` | `15` | Seconds without progress before the watchdog logs `[stall]` |
 | `WORKER_TTS_MODEL` | `tts-1` | `gpt-4o-mini-tts` needs that model enabled |
 | `WORKER_TTS_VOICE` | `alloy` | |
 | `WHISPER_MODEL` | `base` | `WORKER_STT=local` only; keep multilingual |
+
+The transcriber has to **stream**. Barge-in is gated on the interim transcript,
+so a batch model — one that returns only final transcripts — leaves that gate
+permanently unsatisfied and the agent cannot be interrupted at all. `_stt()`
+builds a `FallbackAdapter` over `gpt-live-transcribe` (streaming, and the only
+family that takes all eleven languages at once) and `gpt-4o-transcribe`
+(streaming via `use_realtime`, one language at a time, retuned by
+`set_language`), so a project without access to the first fails over to the
+second mid-call rather than going deaf.
 
 ## Two architectures
 

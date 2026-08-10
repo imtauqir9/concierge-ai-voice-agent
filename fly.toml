@@ -17,13 +17,27 @@ primary_region = "iad"
   PROVIDER = "openai"
   WORKER_ARCHITECTURE = "cascade"
   WORKER_LLM_MODEL = "gpt-4o-mini"
-  # gpt-4o-transcribe is the most accurate of the three on noisy phone-style
-  # audio; whisper-1 and gpt-4o-mini-transcribe both mangled language names.
-  WORKER_STT_MODEL = "gpt-4o-transcribe"
+  # Must be a STREAMING transcriber. Barge-in is gated on the interim
+  # transcript, so a model that only returns finals leaves the agent unable to
+  # be interrupted at all - it talks over the caller for the whole reply. It
+  # also takes every supported language at once, so the session hears the
+  # language it is speaking. gpt-4o-transcribe is the automatic fallback (see
+  # agent_worker._stt), reached at runtime if this model is not enabled on the
+  # project - so a deploy can never end up mute because of this line.
+  WORKER_STT_MODEL = "gpt-live-transcribe"
+  # Seconds of caller audio with no transcript before the worker logs that STT
+  # is the stalled stage. Unset, the SDK never times the wait out and the
+  # failure that most resembles a dead line produces no signal at all.
+  WORKER_STT_TIMEOUT = "10"
+  # Per-turn traces. Unset, write_trace() returns immediately and every trace
+  # the worker builds is discarded - which is why a bad live call left nothing
+  # behind to read. The machine filesystem is ephemeral, so this is for reading
+  # during and just after a call (fly ssh console), not durable storage.
+  TELEMETRY_JSONL = "/tmp/concierge-turns.jsonl"
   WORKER_TTS_MODEL = "tts-1"
   WORKER_TTS_VOICE = "alloy"
   # Project URL is not a secret; the key and secret are (set with `fly secrets set`).
-  LIVEKIT_URL = "wss://YOUR-PROJECT.livekit.cloud"
+  LIVEKIT_URL = "wss://hotel-voice-agent-8b0dsi98.livekit.cloud"
   LIVEKIT_ROOM = "concierge-demo-room"
   # Start on fixtures. Flip to "serpapi" once SERPAPI_API_KEY is set, so a bad
   # key or an exhausted quota can never be the reason a live call fails.
