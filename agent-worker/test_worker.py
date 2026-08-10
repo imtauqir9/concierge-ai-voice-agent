@@ -294,5 +294,120 @@ class TelemetryTests(unittest.TestCase):
         self.assertIsNone(agent._trace)
 
 
+class TranscriberTests(unittest.TestCase):
+    """The transcriber's CAPABILITIES, not its output.
+
+    Nothing here needs a key or a network call, and nothing here was checked
+    before - which is how the worker shipped a batch transcriber into a session
+    whose barge-in and language handling both silently depend on a streaming
+    one. Both assertions below are one line and both would have failed loudly.
+    """
+
+    def test_transcriber_streams_with_interim_results(self):
+        """Barge-in is gated on the interim transcript.
+
+        AgentActivity._interrupt_by_audio_activity reads the in-flight
+        transcript whenever min_words > 0, so a transcriber that only ever
+        emits finals leaves it empty for the whole reply and the agent cannot
+        be interrupted at all. The previous configuration was exactly that, and
+        it looked correct in the source: the interruption block said min_words
+        1, min_duration 0.35, resume on false positives. Every one of those
+        settings was live. None of them could fire.
+        """
+        transcriber = agent_worker._stt()
+        self.assertTrue(transcriber.capabilities.streaming,
+                        "transcriber does not stream: barge-in cannot work")
+        self.assertTrue(transcriber.capabilities.interim_results,
+                        "transcriber emits no interim results: min_words can never "
+                        "be satisfied and the agent is uninterruptible")
+
+    def test_transcriber_is_not_pinned_to_english(self):
+        """The plugin's own default is language="en".
+
+        Passing neither language nor detect_language does not mean "detect" -
+        it means English, on every turn, in an agent that offers eleven. A
+        caller who asked for Urdu got Urdu replies to English-forced
+        transcripts of what they had said.
+        """
+        transcriber = agent_worker._stt()
+        members = getattr(transcriber, "concierge_transcribers", [transcriber])
+        languages = members[0]._opts.languages
+        self.assertNotEqual(list(languages), ["en"],
+                            "primary transcriber is pinned to English")
+        for code in agent_worker.LANGUAGE_CODES:
+            with self.subTest(language=code):
+                self.assertIn(code, languages)
+
+    def test_min_words_is_dropped_when_nothing_can_transcribe_a_word(self):
+        """WORKER_STT=local wraps faster-whisper in a StreamAdapter, which has
+        no interim results either. The threshold has to follow the transcriber,
+        not the deployment we happened to test."""
+        self.assertEqual(agent_worker._interruption_min_words(interim=True), 1)
+        self.assertEqual(agent_worker._interruption_min_words(interim=False), 0)
+
+
+class TurnSurvivalTests(unittest.TestCase):
+    """A raise in on_user_turn_completed costs the caller their turn.
+
+    AgentActivity catches it, logs to its own logger, and returns WITHOUT
+    generating a reply - no error event, nothing on the console, session still
+    alive. The caller speaks and hears nothing back. That is indistinguishable
+    from a freeze, and it is reachable from a typo in a trace attribute.
+    """
+
+    def test_a_broken_router_still_leaves_the_caller_a_turn(self):
+        agent = agent_worker.ConciergeAgent()
+        ctx = llm.ChatContext.empty()
+        original = agent_worker.required_tool_for
+        agent_worker.required_tool_for = lambda *a, **k: (_ for _ in ()).throw(
+            RuntimeError("routing exploded"))
+        try:
+            _run(agent.on_user_turn_completed(
+                ctx, llm.ChatMessage(role="user", content=["Do you allow pets?"])))
+        finally:
+            agent_worker.required_tool_for = original
+        # The hook returned instead of raising, so the SDK goes on to generate
+        # a reply, and the transcript is still there for the language guard.
+        self.assertEqual(agent._last_user_text, "Do you allow pets?")
+
+    def test_a_broken_trace_still_leaves_the_caller_a_turn(self):
+        agent = agent_worker.ConciergeAgent()
+        ctx = llm.ChatContext.empty()
+        original = agent_worker.TurnTrace
+        agent_worker.TurnTrace = lambda *a, **k: (_ for _ in ()).throw(
+            RuntimeError("telemetry exploded"))
+        try:
+            _run(agent.on_user_turn_completed(
+                ctx, llm.ChatMessage(role="user", content=["Please speak Urdu"])))
+        finally:
+            agent_worker.TurnTrace = original
+        self.assertIsNone(agent._trace)
+        # Routing still ran: telemetry failing must not cost the language switch.
+        system = [i for i in ctx.items if getattr(i, "role", None) == "system"]
+        self.assertTrue(any("set_language" in str(getattr(i, "content", ""))
+                            for i in system),
+                        "a failed trace swallowed the forced language switch")
+
+    def test_close_turn_survives_an_unwritable_telemetry_path(self):
+        agent = agent_worker.ConciergeAgent()
+        ctx = llm.ChatContext.empty()
+        _run(agent.on_user_turn_completed(
+            ctx, llm.ChatMessage(role="user", content=["Hello"])))
+        previous = os.environ.get("TELEMETRY_JSONL")
+        # A directory that cannot be created, on either platform.
+        os.environ["TELEMETRY_JSONL"] = os.path.join(__file__, "nope", "turns.jsonl")
+        try:
+            agent.close_turn("Would you like to continue in Urdu?")
+        finally:
+            if previous is None:
+                os.environ.pop("TELEMETRY_JSONL", None)
+            else:
+                os.environ["TELEMETRY_JSONL"] = previous
+        self.assertIsNone(agent._trace)
+        # The offer is recorded before the write, so losing the trace does not
+        # lose the caller's next "yes".
+        self.assertEqual(agent._proposed_language, "ur")
+
+
 if __name__ == "__main__":
     unittest.main()
