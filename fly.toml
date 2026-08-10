@@ -37,7 +37,7 @@ primary_region = "iad"
   WORKER_TTS_MODEL = "tts-1"
   WORKER_TTS_VOICE = "alloy"
   # Project URL is not a secret; the key and secret are (set with `fly secrets set`).
-  LIVEKIT_URL = "wss://YOUR-PROJECT.livekit.cloud"
+  LIVEKIT_URL = "wss://hotel-voice-agent-8b0dsi98.livekit.cloud"
   LIVEKIT_ROOM = "concierge-demo-room"
   # Start on fixtures. Flip to "serpapi" once SERPAPI_API_KEY is set, so a bad
   # key or an exhausted quota can never be the reason a live call fails.
