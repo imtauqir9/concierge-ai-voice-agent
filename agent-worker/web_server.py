@@ -1,11 +1,12 @@
 """
 web_server.py  -  production front door. Static caller UI + /token, one origin.
 
-token_server.py stays the local-dev server (port 5180, serves node_modules from
-../livekit). This is what runs on Fly: it serves a self-contained web/ directory
-and mints tokens from the SAME origin, so the browser makes a relative /token
-request with no CORS and no mixed-content problem  -  the page is https:// and
-LiveKit is reached over wss://.
+token_server.py stays the local-dev server (port 5180). This is what runs on
+Fly: same routes, same handler, but a production port and a loud warning when
+LiveKit credentials are missing. Tokens are minted from the SAME origin that
+serves the page, so the browser makes a relative /token request with no CORS and
+no mixed-content problem  -  the page is https:// and LiveKit is reached over
+wss://.
 
 Environment:
     PORT                 listen port (Fly internal_port; default 8080)
@@ -21,33 +22,25 @@ Run:
 from __future__ import annotations
 
 import os
+import sys
 from functools import partial
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-import token_server
-
 ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT.parent / "pipeline"))
+
+from env_loader import load_script_env  # noqa: E402
+from livekit_config import room, websocket_url  # noqa: E402
+from token_server import Handler  # noqa: E402
+
 PORT = int(os.getenv("PORT", "8080"))
-
-
-class Handler(token_server.Handler):
-    """token_server's routes, but serving the vendored web/ directory only.
-
-    The dev handler maps /node_modules/ to ../livekit, which does not exist in
-    the image  -  the LiveKit client is vendored into web/vendor/ instead.
-    """
-
-    def translate_path(self, path: str) -> str:
-        from urllib.parse import urlparse
-        clean = urlparse(path).path
-        return str(ROOT / clean.lstrip("/"))
 
 
 def main() -> None:
     # In the container, configuration arrives as real environment variables;
-    # load_env_files only fills gaps when a .env happens to be present.
-    token_server.load_env_files((ROOT.parent / "pipeline" / ".env", ROOT / ".env"))
+    # the .env files only fill gaps when one happens to be present.
+    load_script_env(ROOT)
 
     missing = [name for name in ("LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET")
                if not os.getenv(name)]
@@ -56,8 +49,7 @@ def main() -> None:
         # loudly rather than minting tokens signed with "secret".
         print(f"WARNING: falling back to local dev defaults for: {', '.join(missing)}")
 
-    print(f"Concierge AI caller UI on :{PORT}  ->  {token_server._ws_url()} "
-          f"room={token_server._setting('LIVEKIT_ROOM')}")
+    print(f"Concierge AI caller UI on :{PORT}  ->  {websocket_url()} room={room()}")
     ThreadingHTTPServer(("0.0.0.0", PORT), partial(Handler)).serve_forever()
 
 

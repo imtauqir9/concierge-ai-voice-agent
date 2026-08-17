@@ -17,88 +17,44 @@ Run (with the LiveKit server and agent_worker.py dev both running):
 
 from __future__ import annotations
 
-import json
 import os
 import sys
-import warnings
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-import jwt
-from livekit import api
-
 ROOT = Path(__file__).resolve().parent
 REPO_ROOT = ROOT.parent
 
-# env_loader is vendored here rather than imported from ../livekit: the deployed
-# image ships agent-worker/ and pipeline/ only, and a cross-folder import that
-# works locally but not in the container is a deploy-time failure, not a
-# build-time one.
-from env_loader import load_env_files  # noqa: E402
+# The env loader, the JSON helper, and the LiveKit settings live in pipeline/,
+# which the deployed image ships next to agent-worker/  -  so this import
+# resolves identically in dev and in the container.
+sys.path.insert(0, str(REPO_ROOT / "pipeline"))
 
-LOCAL_DEFAULTS = {
-    "LIVEKIT_API_KEY": "devkey",
-    "LIVEKIT_API_SECRET": "secret",
-    "LIVEKIT_ROOM": "concierge-demo-room",
-    "LIVEKIT_URL": "http://localhost:7880",
-}
+from env_loader import load_script_env  # noqa: E402
+from json_http import JSONResponseMixin  # noqa: E402
+from livekit_config import access_token, room, websocket_url  # noqa: E402
+
 PORT = int(os.getenv("CALLER_UI_PORT", "5180"))
-
-
-def _setting(name: str) -> str:
-    return os.getenv(name) or LOCAL_DEFAULTS[name]
-
-
-def _ws_url() -> str:
-    """The browser SDK needs a ws:// origin; .env carries the http:// form."""
-    url = _setting("LIVEKIT_URL")
-    if url.startswith("https://"):
-        return "wss://" + url[len("https://"):]
-    if url.startswith("http://"):
-        return "ws://" + url[len("http://"):]
-    return url
 
 
 def _caller_token() -> str:
     """A caller grant only. The agent joins on its own worker credentials."""
-    if _setting("LIVEKIT_API_SECRET") == LOCAL_DEFAULTS["LIVEKIT_API_SECRET"]:
-        warnings.filterwarnings("ignore", category=jwt.InsecureKeyLengthWarning)
-    return (
-        api.AccessToken(_setting("LIVEKIT_API_KEY"), _setting("LIVEKIT_API_SECRET"))
-        .with_identity("caller-demo")
-        .with_name("Caller Demo")
-        .with_grants(
-            api.VideoGrants(
-                room_join=True,
-                room=_setting("LIVEKIT_ROOM"),
-                can_publish=True,      # microphone
-                can_subscribe=True,    # the agent's TTS track
-            )
-        )
-        .to_jwt()
-    )
+    return access_token("caller-demo", "Caller Demo")
 
 
-class Handler(SimpleHTTPRequestHandler):
+class Handler(JSONResponseMixin, SimpleHTTPRequestHandler):
     """Static files + one /token endpoint. No agent code here by design."""
 
     def do_GET(self) -> None:
         path = urlparse(self.path).path
         if path == "/token":
-            payload = {
+            return self.send_json({
                 "token": _caller_token(),
-                "url": _ws_url(),
-                "room": _setting("LIVEKIT_ROOM"),
-            }
-            body = json.dumps(payload).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
+                "url": websocket_url(),
+                "room": room(),
+            })
         if path in ("/", "/index.html"):
             self.path = "/web/index.html"
         return super().do_GET()
@@ -121,14 +77,14 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 def main() -> None:
-    load_env_files((REPO_ROOT / "pipeline" / ".env", ROOT / ".env"))
+    load_script_env(ROOT)
     if not (ROOT / "web" / "vendor" / "livekit-client.esm.mjs").exists():
         print("Vendored client missing. Copy it once:\n"
               "  cp ../livekit/node_modules/livekit-client/dist/livekit-client.esm.mjs "
               "web/vendor/")
         raise SystemExit(1)
     print(f"Caller UI      http://localhost:{PORT}")
-    print(f"LiveKit        {_ws_url()}  room={_setting('LIVEKIT_ROOM')}")
+    print(f"LiveKit        {websocket_url()}  room={room()}")
     print("This server runs no agent  -  start agent_worker.py dev separately.")
     ThreadingHTTPServer(("0.0.0.0", PORT), partial(Handler)).serve_forever()
 

@@ -21,12 +21,13 @@ between two turns of a phone call, and a caller hearing silence is expensive.
 from __future__ import annotations
 
 import os
-import time
 from typing import Any
 
-_GEO_CACHE: dict[str, tuple[float, dict | None]] = {}
-_WX_CACHE: dict[tuple, tuple[float, dict]] = {}
+from ttl_cache import MISSING, TTLCache
+
 _CACHE_TTL = float(os.getenv("WEATHER_CACHE_TTL", "1800"))
+_GEO_CACHE = TTLCache(_CACHE_TTL)
+_WX_CACHE = TTLCache(_CACHE_TTL)
 _TIMEOUT = 12.0
 
 # WMO weather codes, collapsed to phrases a voice agent can say without sounding
@@ -60,9 +61,9 @@ def geocode(city: str) -> dict | None:
     key = " ".join((city or "").lower().split())
     if not key:
         return None
-    hit = _GEO_CACHE.get(key)
-    if hit and (time.time() - hit[0]) < _CACHE_TTL:
-        return hit[1]
+    cached = _GEO_CACHE.get(key, MISSING)
+    if cached is not MISSING:
+        return cached
 
     import httpx  # lazy: nothing else in the offline path needs an HTTP client
     try:
@@ -78,8 +79,9 @@ def geocode(city: str) -> dict | None:
                      "latitude": r.get("latitude"), "longitude": r.get("longitude")}
     except Exception:
         found = None  # a lookup failure must never become an invented location
-    _GEO_CACHE[key] = (time.time(), found)
-    return found
+    # A miss is cached too: a caller who mumbles a city name should not pay for
+    # the same failed lookup on every turn.
+    return _GEO_CACHE.set(key, found)
 
 
 def destination_weather(city: str, days: int = 3) -> dict[str, Any]:
@@ -95,10 +97,8 @@ def destination_weather(city: str, days: int = 3) -> dict[str, Any]:
                           "confirm the destination."}
 
     cache_key = (place["latitude"], place["longitude"], days)
-    hit = _WX_CACHE.get(cache_key)
-    if hit and (time.time() - hit[0]) < _CACHE_TTL:
-        daily = hit[1]
-    else:
+    daily = _WX_CACHE.get(cache_key)
+    if daily is None:
         import httpx
         try:
             resp = httpx.get("https://api.open-meteo.com/v1/forecast", params={
@@ -113,7 +113,7 @@ def destination_weather(city: str, days: int = 3) -> dict[str, Any]:
         except Exception as exc:
             return {"result": f"The forecast service is unavailable right now "
                               f"({type(exc).__name__}). Continue with the booking."}
-        _WX_CACHE[cache_key] = (time.time(), daily)
+        _WX_CACHE.set(cache_key, daily)
 
     times = daily.get("time") or []
     if not times:

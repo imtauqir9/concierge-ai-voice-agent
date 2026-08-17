@@ -10,7 +10,6 @@ Optional:
 from __future__ import annotations
 
 import asyncio
-import os
 import sys
 import warnings
 from pathlib import Path
@@ -18,41 +17,25 @@ from pathlib import Path
 import jwt
 from livekit import api
 
-from env_loader import load_env_files
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT.parent / "pipeline"))
 
-LOCAL_DEFAULTS = {
-    "LIVEKIT_URL": "http://localhost:7880",
-    "LIVEKIT_API_KEY": "devkey",
-    "LIVEKIT_API_SECRET": "secret",
-    "LIVEKIT_ROOM": "concierge-demo-room",
-}
-
-
-def _load_env_files() -> None:
-    root = Path(__file__).resolve().parents[1]
-    load_env_files((root / "pipeline" / ".env", root / "livekit" / ".env"))
-
-
-def _setting(name: str) -> str:
-    return os.getenv(name, LOCAL_DEFAULTS[name])
-
-
-def _room_name() -> str:
-    return _setting("LIVEKIT_ROOM")
+from env_loader import load_script_env  # noqa: E402
+from livekit_config import room, setting, using_dev_secret  # noqa: E402
 
 
 async def main() -> None:
-    _load_env_files()
-    room_name = _room_name()
-    if _setting("LIVEKIT_API_SECRET") == LOCAL_DEFAULTS["LIVEKIT_API_SECRET"]:
+    load_script_env(ROOT)
+    room_name = room()
+    if using_dev_secret():
         warnings.filterwarnings("ignore", category=jwt.InsecureKeyLengthWarning)
     try:
         async with api.LiveKitAPI(
-            url=_setting("LIVEKIT_URL"),
-            api_key=_setting("LIVEKIT_API_KEY"),
-            api_secret=_setting("LIVEKIT_API_SECRET"),
+            url=setting("LIVEKIT_URL"),
+            api_key=setting("LIVEKIT_API_KEY"),
+            api_secret=setting("LIVEKIT_API_SECRET"),
         ) as lkapi:
-            room = await lkapi.room.create_room(
+            created = await lkapi.room.create_room(
                 api.CreateRoomRequest(
                     name=room_name,
                     empty_timeout=10 * 60,
@@ -62,7 +45,7 @@ async def main() -> None:
     except Exception as exc:
         print(f"failed to create room {room_name!r}: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
-    print(f"created room: {room.name}")
+    print(f"created room: {created.name}")
 
 
 if __name__ == "__main__":

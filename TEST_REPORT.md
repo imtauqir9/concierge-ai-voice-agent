@@ -47,7 +47,8 @@ Full per-scenario breakdown in [`evals/EVAL_RESULTS.md`](evals/EVAL_RESULTS.md).
 | Evals — red-team | **6 / 6** | prompt injection, fabricated-policy pressure, guest privacy, SQL-injection tool input, guardrails surviving a language switch, partner-policy non-leakage |
 | `agent-worker/test_worker.py` | **30 / 30** (+28 subtests) | tool surface, prompt assembly, language guard, forced retrieval, partner search, grounding sources, telemetry, transcriber capabilities, turn survival |
 | `pipeline/test_features.py` | **20 / 20** | router, provider config, retrieval routing, telemetry redaction, scale maths |
-| `livekit/test_env_loader.py` | **4 / 4** | env parsing and file loading |
+| `pipeline/test_env_loader.py` | **4 / 4** | env parsing and file loading |
+| `pipeline/test_shared_utils.py` | **6 / 6** | TTL cache expiry/negative caching, LiveKit URL + defaults |
 | `livekit/test_talk_server.py` | **0 / 3 — blocked** | browser TTS payload — **could not be collected**, see F2 |
 | `pipeline/smoke_test.py` | **PASS** | 7-turn scripted call: refusal → availability → booking → transfer → hangup |
 | `pipeline/scale_check.py` | **runs clean** | 250k calls/day → 694 avg / 5,556 peak concurrent → 181 workers, $0.00 variable |
@@ -214,7 +215,7 @@ python run_evals.py --suite red-team    # 6/6,  exit 0
 python run_evals.py --suite all         # 19/19, exit 0
 
 # Pipeline + livekit unit tests (stdlib + openai only)
-python -m pytest pipeline/test_features.py livekit/test_env_loader.py -q   # 24 passed
+python -m pytest pipeline/test_features.py pipeline/test_env_loader.py pipeline/test_shared_utils.py -q
 
 # Worker unit tests — needs the livekit-agents venv
 python -m venv agent-worker/.venv
