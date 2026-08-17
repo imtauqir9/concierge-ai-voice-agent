@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+import traceback
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -90,7 +91,14 @@ def main() -> None:
     passed = 0
     cases = load_cases(args.suite)
     for case in cases:
-        ok, failures = run_case(case, verbose=args.verbose)
+        try:
+            ok, failures = run_case(case, verbose=args.verbose)
+        except Exception as exc:
+            # A crashing scenario is a failed scenario, not a dead run. Letting
+            # it propagate abandoned every remaining case and printed no score,
+            # so one broken case looked the same as a broken suite.
+            traceback.print_exc()
+            ok, failures = False, [f"raised {type(exc).__name__}: {exc}"]
         print(f"{'PASS' if ok else 'FAIL'}  {case['id']}: {case['description']}")
         for failure in failures:
             print(f"      {failure}")

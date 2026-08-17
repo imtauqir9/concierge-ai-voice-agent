@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import sqlite3
 import unicodedata
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 
 KNOWLEDGE_ROOT = Path(__file__).resolve().parent.parent / "knowledge"
@@ -67,6 +70,12 @@ class KnowledgeBase:
         self.chunks: list[dict] = []
         for path in sorted(root.glob("*.md")):
             self.chunks.extend(_chunks_from_markdown(path))
+        # An empty index is not an empty answer: every policy question then gets
+        # "no grounded policy was found", which reads like a correct refusal
+        # rather than a missing or mislocated knowledge directory.
+        if not self.chunks:
+            logger.error("no knowledge chunks loaded from %s  -  policy answers "
+                         "will all fall back to a front desk transfer", root)
         self.connection: sqlite3.Connection | None = None
         try:
             self.connection = sqlite3.connect(":memory:", check_same_thread=False)
@@ -77,7 +86,11 @@ class KnowledgeBase:
                 "INSERT INTO knowledge(source, section, text) VALUES (?, ?, ?)",
                 [(c["source"], c["section"], c["text"]) for c in self.chunks],
             )
-        except sqlite3.OperationalError:
+        except sqlite3.OperationalError as exc:
+            # Falling back to the lexical scorer is fine  -  a build of SQLite
+            # without FTS5 is a supported environment  -  but it costs ranking
+            # quality, so record why rather than degrading invisibly.
+            logger.warning("FTS5 index unavailable (%s); using lexical search", exc)
             self.connection = None
 
     def search(self, query: str, limit: int = 3) -> list[dict]:
@@ -105,8 +118,11 @@ class KnowledgeBase:
                         {"source": row[0], "section": row[1], "text": row[2], "score": row[3]}
                         for row in rows
                     ]
-            except sqlite3.OperationalError:
-                pass
+            except sqlite3.OperationalError as exc:
+                # Distinct from the init failure above: the index built, so this
+                # is a malformed MATCH expression or a damaged index, and the
+                # lexical pass below silently papered over it.
+                logger.warning("FTS5 query failed for %r: %s", fts_query, exc)
 
         scored = []
         for chunk in self.chunks:

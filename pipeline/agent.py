@@ -14,6 +14,7 @@ file is provider-agnostic  -  it only talks to Provider.chat().
 from __future__ import annotations
 
 import json
+import logging
 import re
 import unicodedata
 from datetime import date
@@ -25,6 +26,18 @@ from weather import destination_weather
 from providers import Provider
 from router import AgentRouter, LANGUAGES, LANGUAGE_CHOICES, LANGUAGE_CODES
 from telemetry import TurnTrace
+
+logger = logging.getLogger(__name__)
+
+
+class LanguageChangeRejected(Exception):
+    """The model asked for a language the caller never named.
+
+    Raised and handled inside the tool loop only. It replaces a bare
+    `raise PermissionError`, which was indistinguishable from a real
+    PermissionError escaping the router or a file read underneath it.
+    """
+
 
 SYSTEM_PROMPT = """You are a friendly phone reservations agent for Concierge AI.
 Your only job is hotel room booking support: new reservations, availability,
@@ -587,6 +600,9 @@ def run_tool(name: str, args: dict) -> dict:
         return {"result": "Transferring you to the front desk.", "action": "transfer"}
     if name == "end_call":
         return {"result": "Ending the call.", "action": "hangup"}
+    # Reachable only if TOOLS and this dispatch disagree, which is a bug rather
+    # than caller input, and the model would otherwise absorb it in silence.
+    logger.error("unknown tool requested: %r", name)
     return {"result": f"Unknown tool: {name}"}
 
 
@@ -692,64 +708,94 @@ class Agent:
                 ],
             })
             for tc in msg.tool_calls:
+                raw_arguments = tc.function.arguments or "{}"
                 try:
-                    args = json.loads(tc.function.arguments or "{}")
-                except json.JSONDecodeError:
-                    args = {}
+                    args = json.loads(raw_arguments)
+                except json.JSONDecodeError as exc:
+                    # Unparseable arguments used to become {}, and the tool ran
+                    # anyway: create_booking then "confirmed" a reservation for
+                    # guest None. Report the malformed call back to the model
+                    # instead of executing it with invented empty arguments.
+                    logger.warning("tool %s sent unparseable arguments (%s): %r",
+                                   tc.function.name, exc, raw_arguments)
+                    trace.event("tool.arguments_invalid", tool=tc.function.name,
+                                error=type(exc).__name__, arguments=raw_arguments)
+                    self.messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "content": f"The arguments for {tc.function.name} were not valid "
+                                   "JSON, so nothing ran. Call it again with valid "
+                                   "arguments, or ask the caller for the missing details.",
+                    })
+                    continue
                 trace.event("tool.requested", tool=tc.function.name, arguments=args)
-                with trace.span("tools", tool=tc.function.name):
-                    if tc.function.name == "set_language":
-                        language = str(args.get("language", "")).lower()
-                        try:
-                            if not explicit_language_request(
-                                    user_text, language, self._proposed_language()):
-                                trace.event(
-                                    "router.language_change_rejected",
-                                    requestedLanguage=language,
-                                    reason="no_explicit_language_name",
+                try:
+                    with trace.span("tools", tool=tc.function.name):
+                        if tc.function.name == "set_language":
+                            language = str(args.get("language", "")).lower()
+                            try:
+                                if not explicit_language_request(
+                                        user_text, language, self._proposed_language()):
+                                    trace.event(
+                                        "router.language_change_rejected",
+                                        requestedLanguage=language,
+                                        reason="no_explicit_language_name",
+                                    )
+                                    raise LanguageChangeRejected(language)
+                                language_route = self.router.set_language(language)
+                                self.current_language = language_route.language
+                                self.current_locale = language_route.locale
+                                self.messages[0]["content"] = (
+                                    f"{SYSTEM_PROMPT}\n\n{today_directive()}\n\n"
+                                    f"{self.router.instruction()}"
                                 )
-                                raise PermissionError
-                            language_route = self.router.set_language(language)
-                            self.current_language = language_route.language
-                            self.current_locale = language_route.locale
-                            self.messages[0]["content"] = (
-                                f"{SYSTEM_PROMPT}\n\n{today_directive()}\n\n"
-                                f"{self.router.instruction()}"
-                            )
-                            trace.attributes.update({
-                                "language": language_route.language,
-                                "locale": language_route.locale,
-                            })
-                            trace.event(
-                                "router.language_changed",
-                                language=language_route.language,
-                                locale=language_route.locale,
-                                changed=language_route.changed,
-                                reason=language_route.reason,
-                            )
-                            result = {
-                                "result": (
-                                    "Response language set to "
-                                    f"{LANGUAGES[language_route.language]['name']}."
-                                ),
-                            }
-                        except PermissionError:
-                            result = {
-                                "result": (
-                                    "Language unchanged: the caller did not name a language. "
-                                    "Do NOT call set_language again. Reply in the current "
-                                    "language and ask them to say which language they want."
-                                ),
-                            }
-                        except ValueError:
-                            result = {
-                                "result": "Unsupported language. Continue in the current language.",
-                            }
-                    elif tc.function.name == "search_hotel_knowledge":
-                        with trace.span("retrieval", query=args.get("query", "")):
+                                trace.attributes.update({
+                                    "language": language_route.language,
+                                    "locale": language_route.locale,
+                                })
+                                trace.event(
+                                    "router.language_changed",
+                                    language=language_route.language,
+                                    locale=language_route.locale,
+                                    changed=language_route.changed,
+                                    reason=language_route.reason,
+                                )
+                                result = {
+                                    "result": (
+                                        "Response language set to "
+                                        f"{LANGUAGES[language_route.language]['name']}."
+                                    ),
+                                }
+                            except LanguageChangeRejected:
+                                result = {
+                                    "result": (
+                                        "Language unchanged: the caller did not name a "
+                                        "language. Do NOT call set_language again. Reply in "
+                                        "the current language and ask them to say which "
+                                        "language they want."
+                                    ),
+                                }
+                            except ValueError:
+                                result = {
+                                    "result": "Unsupported language. Continue in the "
+                                              "current language.",
+                                }
+                        elif tc.function.name == "search_hotel_knowledge":
+                            with trace.span("retrieval", query=args.get("query", "")):
+                                result = run_tool(tc.function.name, args)
+                        else:
                             result = run_tool(tc.function.name, args)
-                    else:
-                        result = run_tool(tc.function.name, args)
+                except Exception as exc:
+                    # trace.span already recorded tools.failed and re-raised, so
+                    # the failure is in the trace with its type and message. One
+                    # broken tool must not abort the turn: an exception escaping
+                    # here reached the caller as silence on the line.
+                    logger.exception("tool %s failed", tc.function.name)
+                    result = {
+                        "result": f"The {tc.function.name} lookup failed "
+                                  f"({type(exc).__name__}). Tell the caller you could not "
+                                  "retrieve that right now and offer to help another way.",
+                    }
                 trace.event(
                     "tool.result",
                     tool=tc.function.name,
