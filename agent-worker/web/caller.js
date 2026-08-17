@@ -42,6 +42,28 @@ let audioContext = null;
 // so interim text updates in place instead of appending duplicates.
 const segmentNodes = new Map();
 
+// Everything rendered below arrives from outside the page: transcripts from STT,
+// participant names from the room, property and forecast fields from SerpAPI and
+// Open-Meteo. Interpolating any of it into innerHTML makes a hotel name like
+// `<img onerror=...>` executable, so nodes are built and filled as text.
+function span(className, text) {
+  const el = document.createElement("span");
+  el.className = className;
+  el.textContent = text;
+  return el;
+}
+
+// Photos are attacker-controllable URLs from the search backend; javascript: and
+// data: sources have no business in an <img src>.
+function safeImageUrl(raw) {
+  try {
+    const url = new URL(raw, window.location.href);
+    return (url.protocol === "https:" || url.protocol === "http:") ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
 function logEvent(text) {
   const li = document.createElement("li");
   li.textContent = `${new Date().toLocaleTimeString()}  ${text}`;
@@ -55,19 +77,23 @@ function setConnection(state, label) {
 }
 
 function renderParticipants() {
-  participantsEl.innerHTML = "";
+  participantsEl.replaceChildren();
   if (!room) {
-    participantsEl.innerHTML = '<li class="empty">Not connected</li>';
+    const empty = document.createElement("li");
+    empty.className = "empty";
+    empty.textContent = "Not connected";
+    participantsEl.append(empty);
     return;
   }
   const all = [room.localParticipant, ...room.remoteParticipants.values()];
   for (const p of all) {
     const li = document.createElement("li");
     const isLocal = p === room.localParticipant;
-    li.innerHTML =
-      `<span class="who">${p.name || p.identity}</span>` +
-      `<span class="tag">${isLocal ? "you" : "agent"}</span>` +
-      `<span class="tracks">${p.trackPublications.size} track(s)</span>`;
+    li.append(
+      span("who", p.name || p.identity),
+      span("tag", isLocal ? "you" : "agent"),
+      span("tracks", `${p.trackPublications.size} track(s)`),
+    );
     if (p.isSpeaking) li.classList.add("speaking");
     participantsEl.append(li);
   }
@@ -84,14 +110,17 @@ function upsertTranscript(id, role, text, isFinal) {
     segmentNodes.set(id, node);
   }
   node.classList.toggle("interim", !isFinal);
-  node.innerHTML = `<span class="who">${role === "agent" ? "Concierge AI" : "You"}</span>${text}`;
+  node.replaceChildren(
+    span("who", role === "agent" ? "Concierge AI" : "You"),
+    document.createTextNode(text ?? ""),
+  );
   transcriptEl.scrollTop = transcriptEl.scrollHeight;
 }
 
 function renderSources(sources) {
   const empty = sourcesEl.querySelector(".empty");
   if (empty) empty.remove();
-  sourcesEl.innerHTML = "";
+  sourcesEl.replaceChildren();
   for (const source of sources) {
     const li = document.createElement("li");
     li.textContent = source;
@@ -106,7 +135,10 @@ function renderProperties(data) {
   // A "searching" message carries no properties. Clear immediately so the last
   // city's photos do not sit on screen while this search runs.
   if (data.searching) {
-    results.innerHTML = '<p class="empty">Searching…</p>';
+    const searching = document.createElement("p");
+    searching.className = "empty";
+    searching.textContent = "Searching…";
+    results.replaceChildren(searching);
     resultsCity.textContent = data.city ? `in ${data.city}` : "";
     mapWrap.hidden = true;
     resultsPanel.hidden = false;
@@ -114,26 +146,40 @@ function renderProperties(data) {
   }
   if (!list.length) return;
   resultsCity.textContent = data.city ? `in ${data.city}` : "";
-  results.innerHTML = "";
+  results.replaceChildren();
   for (const p of list) {
     const card = document.createElement("article");
     card.className = "hotel";
-    const rating = p.rating ? `<span class="rating">${p.rating}</span>` : "";
-    const area = p.area ? `<span class="area">${p.area}</span>` : "";
-    card.innerHTML =
-      (p.photo ? `<img class="shot" src="${p.photo}" alt="" loading="lazy" />` : "") +
-      `<div class="hotel-body">
-         <span class="hotel-name">${p.name}</span>
-         <span class="price">$${p.price}<small>/night</small></span>
-         <div class="hotel-meta">${rating}${area}</div>
-       </div>`;
+    const photo = p.photo ? safeImageUrl(p.photo) : null;
+    if (photo) {
+      const img = document.createElement("img");
+      img.className = "shot";
+      img.src = photo;
+      img.alt = "";
+      img.loading = "lazy";
+      card.append(img);
+    }
+    const body = document.createElement("div");
+    body.className = "hotel-body";
+    const price = span("price", `$${p.price}`);
+    const per = document.createElement("small");
+    per.textContent = "/night";
+    price.append(per);
+    const meta = document.createElement("div");
+    meta.className = "hotel-meta";
+    if (p.rating) meta.append(span("rating", p.rating));
+    if (p.area) meta.append(span("area", p.area));
+    body.append(span("hotel-name", p.name), price, meta);
+    card.append(body);
     results.append(card);
   }
   resultsPanel.hidden = false;
 
   // OpenStreetMap's embed needs no API key. A bounding box around the pins keeps
   // every offered property in frame.
-  const pins = list.filter((p) => typeof p.latitude === "number");
+  const pins = list.filter(
+    (p) => typeof p.latitude === "number" && typeof p.longitude === "number",
+  );
   if (pins.length) {
     const lats = pins.map((p) => p.latitude);
     const lons = pins.map((p) => p.longitude);
@@ -152,16 +198,18 @@ function renderWeather(data) {
   const days = data.days ?? [];
   if (!days.length) return;
   weatherPlace.textContent = data.location ? `for ${data.location}` : "";
-  weatherEl.innerHTML = "";
+  weatherEl.replaceChildren();
   for (const d of days) {
     const cell = document.createElement("div");
     cell.className = "day";
-    const rain = typeof d.precipitation === "number"
-      ? `<span class="rain">${Math.round(d.precipitation)}% rain</span>` : "";
-    cell.innerHTML =
-      `<span class="date">${d.date}</span>
-       <span class="cond">${d.condition ?? ""}</span>
-       <span class="temps">${Math.round(d.high)}° / ${Math.round(d.low)}°</span>${rain}`;
+    cell.append(
+      span("date", d.date),
+      span("cond", d.condition ?? ""),
+      span("temps", `${Math.round(d.high)}° / ${Math.round(d.low)}°`),
+    );
+    if (typeof d.precipitation === "number") {
+      cell.append(span("rain", `${Math.round(d.precipitation)}% rain`));
+    }
     weatherEl.append(cell);
   }
   weatherPanel.hidden = false;

@@ -38,10 +38,7 @@ class Handler(token_server.Handler):
     the image  -  the LiveKit client is vendored into web/vendor/ instead.
     """
 
-    def translate_path(self, path: str) -> str:
-        from urllib.parse import urlparse
-        clean = urlparse(path).path
-        return str(ROOT / clean.lstrip("/"))
+    served_root = ROOT
 
 
 def main() -> None:
@@ -52,9 +49,14 @@ def main() -> None:
     missing = [name for name in ("LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET")
                if not os.getenv(name)]
     if missing:
-        # Dev defaults are fine locally and dangerous in production, so say so
-        # loudly rather than minting tokens signed with "secret".
-        print(f"WARNING: falling back to local dev defaults for: {', '.join(missing)}")
+        # This is the public front door: falling back to "devkey"/"secret" here
+        # means anyone who knows the published dev credentials can mint their own
+        # tokens for the deployment. Refuse to boot instead of warning.
+        raise SystemExit(
+            "Refusing to start: no configuration for "
+            f"{', '.join(missing)}. Set them with `fly secrets set` (or export them "
+            "locally); token_server.py is the dev server with local defaults."
+        )
 
     print(f"Concierge AI caller UI on :{PORT}  ->  {token_server._ws_url()} "
           f"room={token_server._setting('LIVEKIT_ROOM')}")

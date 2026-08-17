@@ -24,7 +24,7 @@ import warnings
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import jwt
 from livekit import api
@@ -49,6 +49,21 @@ PORT = int(os.getenv("CALLER_UI_PORT", "5180"))
 
 def _setting(name: str) -> str:
     return os.getenv(name) or LOCAL_DEFAULTS[name]
+
+
+def resolved_under(root: Path, url_path: str) -> Path | None:
+    """Resolve a URL path inside `root`, or None when it escapes.
+
+    SimpleHTTPRequestHandler.translate_path() drops ".." segments; any override
+    has to do the same, or the URL path becomes a filesystem path and every file
+    the process can read - starting with pipeline/.env - is downloadable.
+    """
+    root = root.resolve()
+    clean = unquote(urlparse(url_path).path)
+    candidate = (root / clean.lstrip("/")).resolve()
+    if candidate != root and root not in candidate.parents:
+        return None
+    return candidate
 
 
 def _ws_url() -> str:
@@ -84,6 +99,8 @@ def _caller_token() -> str:
 class Handler(SimpleHTTPRequestHandler):
     """Static files + one /token endpoint. No agent code here by design."""
 
+    served_root = ROOT
+
     def do_GET(self) -> None:
         path = urlparse(self.path).path
         if path == "/token":
@@ -104,9 +121,16 @@ class Handler(SimpleHTTPRequestHandler):
         return super().do_GET()
 
     def translate_path(self, path: str) -> str:
-        """Everything is served from this folder, including the vendored client,
+        """Everything is served from served_root, including the vendored client,
         so dev and the deployed image resolve identically."""
-        return str(ROOT / urlparse(path).path.lstrip("/"))
+        resolved = resolved_under(self.served_root, path)
+        return str(resolved) if resolved else str(self.served_root / "__forbidden__")
+
+    def send_head(self):
+        if resolved_under(self.served_root, self.path) is None:
+            self.send_error(404, "File not found")
+            return None
+        return super().send_head()
 
     def log_message(self, fmt: str, *args) -> None:
         """Quiet the per-asset request log, keeping /token and any error.

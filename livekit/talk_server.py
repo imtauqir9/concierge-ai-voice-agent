@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import sys
 import threading
 import warnings
@@ -32,6 +33,12 @@ _agent_sessions: dict[str, object] = {}
 _session_locks: dict[str, threading.Lock] = {}
 
 GREETING = "Thanks for calling Concierge AI reservations. How can I help?"
+
+# A JSON turn is a sentence and an audio turn is a few seconds of Opus. Reading
+# whatever Content-Length claims lets one request buffer the process to death.
+MAX_TEXT_BODY_BYTES = 64 * 1024
+MAX_AUDIO_BODY_BYTES = 8 * 1024 * 1024
+_IDENTITY_PATTERN = re.compile(r"^[A-Za-z0-9 ._-]{1,64}$")
 
 
 def _load_env_files() -> None:
@@ -303,7 +310,12 @@ class Handler(SimpleHTTPRequestHandler):
         query = parse_qs(parsed.query)
         identity = query.get("identity", ["caller-demo"])[0]
         name = query.get("name", [identity])[0]
-        room = query.get("room", [_livekit_room()])[0]
+        # The room is server configuration, not a request parameter: taking it
+        # from the query string turns this endpoint into a token mint for any room
+        # on the LiveKit deployment, including rooms carrying other calls.
+        room = _livekit_room()
+        if not (_IDENTITY_PATTERN.match(identity) and _IDENTITY_PATTERN.match(name)):
+            return self._send_json({"error": "Invalid identity"}, status=400)
 
         payload = {
             "url": _livekit_url(),
@@ -324,7 +336,7 @@ class Handler(SimpleHTTPRequestHandler):
             try:
                 return self._send_json(_greeting_reply(session_id))
             except Exception as exc:
-                return self._send_json({"error": str(exc)}, status=500)
+                return self._fail(exc, "Greeting failed")
         if parsed.path == "/voice-agent":
             return self._handle_voice_agent(session_id, turn_id)
         if parsed.path != "/agent":
@@ -332,22 +344,20 @@ class Handler(SimpleHTTPRequestHandler):
             return
 
         try:
-            length = int(self.headers.get("Content-Length", "0"))
-            body = self.rfile.read(length)
+            body = self.rfile.read(self._body_length(MAX_TEXT_BODY_BYTES))
             payload = json.loads(body or b"{}")
-            text = str(payload.get("text", "")).strip()
+            text = str(payload.get("text", "")).strip()[:MAX_TEXT_BODY_BYTES]
             if not text:
                 raise ValueError("Missing text")
             response = _agent_reply(text, session_id, turn_id)
         except Exception as exc:
-            self._send_json({"error": str(exc)}, status=500)
+            self._fail(exc, "Agent turn failed")
             return
         self._send_json(response)
 
     def _handle_voice_agent(self, session_id: str, turn_id: str | None) -> None:
         try:
-            length = int(self.headers.get("Content-Length", "0"))
-            audio = self.rfile.read(length)
+            audio = self.rfile.read(self._body_length(MAX_AUDIO_BODY_BYTES))
             if not audio:
                 raise ValueError("Missing audio")
             response = _voice_agent_reply(
@@ -358,9 +368,24 @@ class Handler(SimpleHTTPRequestHandler):
                 self.headers.get("X-Barge-In", "false").lower() == "true",
             )
         except Exception as exc:
-            self._send_json({"error": str(exc)}, status=500)
+            self._fail(exc, "Voice turn failed")
             return
         self._send_json(response)
+
+    def _fail(self, exc: Exception, message: str) -> None:
+        """Log the cause, return the summary.
+
+        Provider and STT exceptions carry request URLs, key prefixes, and local
+        paths; the browser only needs to know the turn failed.
+        """
+        print(f"{message}: {type(exc).__name__}: {exc}", file=sys.stderr)
+        self._send_json({"error": message}, status=500)
+
+    def _body_length(self, limit: int) -> int:
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        if length < 0 or length > limit:
+            raise ValueError("Request body too large")
+        return length
 
     def _send_json(self, payload: dict, status: int = 200) -> None:
         body = json.dumps(payload).encode("utf-8")
