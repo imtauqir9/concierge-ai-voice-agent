@@ -22,12 +22,14 @@ payment handling that a workshop mock must not pretend to have.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import time
 from typing import Any
 
-_CACHE: dict[tuple, tuple[float, list[dict]]] = {}
-_CACHE_TTL = float(os.getenv("SEARCH_CACHE_TTL", "600"))
+from ttl_cache import MISSING, TTLCache
+
+_CACHE = TTLCache(float(os.getenv("SEARCH_CACHE_TTL", "600")))
 _MAX_RETRIES = 2
 # How many properties the *spoken* reply carries. Two, not three: a caller
 # cannot hold a list in their head, and every extra option is several more
@@ -90,7 +92,6 @@ _GENERATED_TEMPLATES = (
 
 
 def _generated_search(city: str) -> list[dict]:
-    import hashlib
     seed = int(hashlib.sha256(city.lower().encode("utf-8")).hexdigest()[:8], 16)
     name = city.strip().title()
     out = []
@@ -113,7 +114,6 @@ def _photo_for(name: str) -> str:
     property showing the same picture across turns, so the UI does not reshuffle
     while a caller is choosing. Live results carry real images instead.
     """
-    import hashlib
     seed = hashlib.sha256(name.encode("utf-8")).hexdigest()[:12]
     return f"https://picsum.photos/seed/{seed}/480/300"
 
@@ -215,10 +215,8 @@ def search_hotels(
         return {"result": "Ask the caller which city they want to stay in."}
 
     cache_key = (_backend(), city.lower(), check_in, check_out, int(guests or 1))
-    hit = _CACHE.get(cache_key)
-    if hit and (time.time() - hit[0]) < _CACHE_TTL:
-        found = hit[1]
-    else:
+    found = _CACHE.get(cache_key, MISSING)
+    if found is MISSING:
         try:
             found = (_serpapi_search(city, check_in, check_out, guests)
                      if _backend() == "serpapi" else _mock_search(city))
@@ -226,7 +224,7 @@ def search_hotels(
             # A failed lookup must not become an invented hotel.
             return {"result": f"Hotel search is unavailable right now ({exc}). "
                               "Offer to transfer the caller to a booking agent."}
-        _CACHE[cache_key] = (time.time(), found)
+        _CACHE.set(cache_key, found)
 
     if not found:
         return {"result": f"No bookable properties were returned for {city} on those dates. "

@@ -1,4 +1,10 @@
-"""Small dotenv-compatible loader for the dependency-light LiveKit scripts."""
+"""Small dotenv-compatible loader for the dependency-light scripts.
+
+Lives in pipeline/ because that is the one folder every entry point already
+reaches: the LiveKit helpers import it across the repo, and the deployed image
+ships pipeline/ next to agent-worker/, so the same import resolves locally and
+in the container.
+"""
 
 from __future__ import annotations
 
@@ -31,6 +37,9 @@ def parse_env_value(raw: str) -> str:
     return value
 
 
+PIPELINE_ROOT = Path(__file__).resolve().parent
+
+
 def load_env_files(paths: Iterable[Path]) -> None:
     """Load the first value for each key while preserving exported variables."""
     for path in paths:
@@ -42,3 +51,13 @@ def load_env_files(paths: Iterable[Path]) -> None:
                 continue
             key, value = line.split("=", 1)
             os.environ.setdefault(key.strip(), parse_env_value(value))
+
+
+def load_script_env(script_dir: Path | str) -> None:
+    """Load pipeline/.env, then the calling script's own .env.
+
+    Every entry point wants the same two files in the same order: shared
+    configuration first, local overrides second. Exported variables still win,
+    so a container that receives real environment variables is unaffected.
+    """
+    load_env_files((PIPELINE_ROOT / ".env", Path(script_dir) / ".env"))
