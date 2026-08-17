@@ -22,9 +22,12 @@ payment handling that a workshop mock must not pretend to have.
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 _CACHE: dict[tuple, tuple[float, list[dict]]] = {}
 _CACHE_TTL = float(os.getenv("SEARCH_CACHE_TTL", "600"))
@@ -169,8 +172,16 @@ def _serpapi_search(city: str, check_in: str, check_out: str, guests: int) -> li
             return _normalize_serpapi(resp.json())
         except Exception as exc:
             last = exc
+            # Each attempt is logged: retries that eventually succeed are
+            # otherwise invisible, and they are the signal that the upstream is
+            # degrading before it starts failing outright.
+            logger.warning("serpapi attempt %d/%d failed: %s: %s",
+                           attempt + 1, _MAX_RETRIES + 1, type(exc).__name__, exc)
             if attempt < _MAX_RETRIES:
                 time.sleep(0.6 * (attempt + 1))
+    # Only the exception type reaches the message: this string is handed to the
+    # model and read aloud, and the exception text can contain the query URL
+    # with the API key in it. The full detail is in the log above.
     raise RuntimeError(f"hotel search failed: {type(last).__name__}") from last
 
 
@@ -222,9 +233,15 @@ def search_hotels(
         try:
             found = (_serpapi_search(city, check_in, check_out, guests)
                      if _backend() == "serpapi" else _mock_search(city))
-        except RuntimeError as exc:
-            # A failed lookup must not become an invented hotel.
-            return {"result": f"Hotel search is unavailable right now ({exc}). "
+        except Exception as exc:
+            # A failed lookup must not become an invented hotel. Anything, not
+            # just the RuntimeError raised by the live backend: an unexpected
+            # error here used to escape the tool and lose the whole turn, so the
+            # caller heard silence instead of an offer to transfer.
+            logger.warning("hotel search failed for %r via %s: %s: %s",
+                           city, _backend(), type(exc).__name__, exc)
+            detail = exc if isinstance(exc, RuntimeError) else type(exc).__name__
+            return {"result": f"Hotel search is unavailable right now ({detail}). "
                               "Offer to transfer the caller to a booking agent."}
         _CACHE[cache_key] = (time.time(), found)
 

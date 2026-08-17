@@ -20,9 +20,12 @@ between two turns of a phone call, and a caller hearing silence is expensive.
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 _GEO_CACHE: dict[str, tuple[float, dict | None]] = {}
 _WX_CACHE: dict[tuple, tuple[float, dict]] = {}
@@ -64,8 +67,8 @@ def geocode(city: str) -> dict | None:
     if hit and (time.time() - hit[0]) < _CACHE_TTL:
         return hit[1]
 
-    import httpx  # lazy: nothing else in the offline path needs an HTTP client
     try:
+        import httpx  # lazy: nothing else in the offline path needs an HTTP client
         resp = httpx.get("https://geocoding-api.open-meteo.com/v1/search",
                          params={"name": city, "count": 1, "language": "en"},
                          timeout=_TIMEOUT)
@@ -76,8 +79,14 @@ def geocode(city: str) -> dict | None:
             r = results[0]
             found = {"name": r.get("name", city), "country": r.get("country_code", ""),
                      "latitude": r.get("latitude"), "longitude": r.get("longitude")}
-    except Exception:
-        found = None  # a lookup failure must never become an invented location
+    except Exception as exc:
+        # A lookup failure must never become an invented location, and it must
+        # not be cached either: caching it turns one timeout into a whole
+        # WEATHER_CACHE_TTL of "I could not find that city" for a city that
+        # exists. The import is inside the guard because httpx is optional  -
+        # the offline mock path reaches this through hotel_search._decorate.
+        logger.warning("geocode failed for %r: %s: %s", city, type(exc).__name__, exc)
+        return None
     _GEO_CACHE[key] = (time.time(), found)
     return found
 
@@ -99,8 +108,8 @@ def destination_weather(city: str, days: int = 3) -> dict[str, Any]:
     if hit and (time.time() - hit[0]) < _CACHE_TTL:
         daily = hit[1]
     else:
-        import httpx
         try:
+            import httpx
             resp = httpx.get("https://api.open-meteo.com/v1/forecast", params={
                 "latitude": place["latitude"], "longitude": place["longitude"],
                 "daily": "temperature_2m_max,temperature_2m_min,"
@@ -111,19 +120,25 @@ def destination_weather(city: str, days: int = 3) -> dict[str, Any]:
             resp.raise_for_status()
             daily = resp.json().get("daily") or {}
         except Exception as exc:
+            # Detail to the log, a speakable summary to the model: the exception
+            # text can carry the request URL, and this string is read aloud.
+            logger.warning("forecast failed for %r: %s: %s", city, type(exc).__name__, exc)
             return {"result": f"The forecast service is unavailable right now "
                               f"({type(exc).__name__}). Continue with the booking."}
         _WX_CACHE[cache_key] = (time.time(), daily)
 
     times = daily.get("time") or []
-    if not times:
-        return {"result": f"No forecast was returned for {city}."}
-
     unit = "F" if os.getenv("WEATHER_UNITS", "fahrenheit") == "fahrenheit" else "C"
     highs = daily.get("temperature_2m_max") or []
     lows = daily.get("temperature_2m_min") or []
     rain = daily.get("precipitation_probability_max") or []
     codes = daily.get("weather_code") or []
+    # Temperatures are indexed below, so a response missing them is a failed
+    # lookup, not a forecast. Reading them anyway raised IndexError inside the
+    # tool call, which the caller heard as the agent going silent.
+    if not times or not highs or not lows or highs[0] is None or lows[0] is None:
+        logger.warning("forecast for %r returned no usable daily temperatures", city)
+        return {"result": f"No forecast was returned for {city}."}
 
     # One sentence, spoken-friendly. A day-by-day readout is unlistenable, so
     # lead with today and summarise the rest.

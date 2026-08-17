@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import unittest
+from types import SimpleNamespace as NS
 from unittest.mock import patch
 
 os.environ["PROVIDER"] = "mock"
@@ -11,7 +12,8 @@ os.environ.setdefault("TTS_BACKEND", "print")
 
 from agent import Agent, explicit_language_request, required_tool_for
 from knowledge import search_hotel_knowledge
-from providers import MockProvider, _env_or_default, _mk_tool, make_provider
+from providers import (MockProvider, _env_or_default, _mk_text, _mk_tool,
+                       make_provider)
 from router import AgentRouter
 from scale_check import estimate_capacity
 from telemetry import TurnTrace
@@ -200,6 +202,39 @@ class TelemetryTests(unittest.TestCase):
         self.assertEqual(attributes["guest_name"], "[REDACTED]")
         self.assertEqual(attributes["contact"], "[REDACTED]")
         self.assertEqual(attributes["check_in"], "August 12")
+
+
+class ToolFailureTests(unittest.TestCase):
+    """A failing tool must degrade audibly, not silently or fatally."""
+
+    def test_unparseable_tool_arguments_do_not_run_the_tool(self):
+        class BrokenArgumentsProvider(MockProvider):
+            def chat(self, messages, tools=None, tool_choice=None):
+                if messages[-1].get("role") == "user":
+                    call = NS(id="call_create_booking", type="function",
+                              function=NS(name="create_booking",
+                                          arguments='{"guest_name": "Priya",'))
+                    return NS(choices=[NS(message=NS(content=None, tool_calls=[call]))])
+                return _mk_text("Could I take the booking details again?")
+
+        agent = Agent(BrokenArgumentsProvider())
+        trace = TurnTrace(session_id="test", turn_id="bad-args")
+        with patch("agent.run_tool") as run:
+            reply, _ = agent.respond("Book me a room", trace=trace)
+
+        run.assert_not_called()
+        self.assertNotIn("Confirmation", reply)
+        self.assertIn("tool.arguments_invalid", [event["name"] for event in trace.events])
+
+    def test_raising_tool_becomes_a_spoken_result_and_a_trace_event(self):
+        agent = Agent(make_provider("mock"))
+        trace = TurnTrace(session_id="test", turn_id="tool-boom")
+        with patch("agent.run_tool", side_effect=RuntimeError("upstream down")):
+            reply, _ = agent.respond("What is the pet policy?", trace=trace)
+
+        self.assertTrue(reply)
+        failed = [event for event in trace.events if event["name"] == "tools.failed"]
+        self.assertEqual([event["attributes"]["error"] for event in failed], ["RuntimeError"])
 
 
 class ScaleTests(unittest.TestCase):

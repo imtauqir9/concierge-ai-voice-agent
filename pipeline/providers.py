@@ -16,11 +16,14 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import os
 import re
 import subprocess
 import wave
 from types import SimpleNamespace as NS
+
+logger = logging.getLogger(__name__)
 
 # Sensible defaults per backend. Any of these can be overridden in .env.
 PRESETS = {
@@ -524,7 +527,12 @@ def _previous_tool_arguments(messages: list[dict]) -> dict:
         return {}
     try:
         return json.loads(calls[0]["function"].get("arguments") or "{}")
-    except (json.JSONDecodeError, KeyError, TypeError):
+    except (json.JSONDecodeError, KeyError, TypeError) as exc:
+        # The mock reads back a tool call it emitted itself, so a malformed one
+        # is a bug in the fixture, not caller input: without this it silently
+        # replies as if the caller had supplied no details.
+        logger.warning("could not read previous mock tool arguments: %s: %s",
+                       type(exc).__name__, exc)
         return {}
 
 

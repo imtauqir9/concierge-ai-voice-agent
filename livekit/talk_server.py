@@ -47,7 +47,12 @@ def _supported_languages() -> list[str]:
             sys.path.insert(0, str(PIPELINE_ROOT))
         from router import LANGUAGES
         return sorted(LANGUAGES)
-    except Exception:
+    except Exception as exc:
+        # The English-only fallback is a valid-looking answer to a broken import,
+        # which is exactly the hardcoded-copy failure this function exists to
+        # prevent  -  the UI silently offers one language and nobody knows why.
+        print(f"[state] could not read router languages ({type(exc).__name__}: {exc}); "
+              f"serving English only", file=sys.stderr)
         return ["en"]
 
 

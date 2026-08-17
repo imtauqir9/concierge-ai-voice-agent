@@ -171,7 +171,12 @@ def _vad():
     """
     try:
         return get_job_context().proc.userdata["vad"]
-    except Exception:
+    except (RuntimeError, LookupError, AttributeError) as exc:
+        # Only "there is no job process here" is a supported reason to reload.
+        # Catching everything hid a failed _prewarm, and the reload it fell back
+        # to happens inside the job's initialize timeout  -  the very cost
+        # _prewarm exists to avoid, and the cause of the intermittent no-show.
+        print(f"  [vad] no prewarmed model ({type(exc).__name__}: {exc}); loading inline")
         return silero.VAD.load()
 
 
@@ -711,14 +716,20 @@ class ConciergeAgent(Agent):
         speech = context.speech_handle
 
         async def _close() -> None:
+            # Both steps are still best-effort  -  a failure here must not leave
+            # the task raising into the event loop  -  but a swallowed one used
+            # to look identical to a clean hang-up, so a room that never got
+            # deleted (the caller kept paying for an empty session) left no
+            # trace at all.
             try:
                 await speech.wait_for_playout()
-            except Exception:
-                pass
+            except Exception as exc:
+                print(f"  [hangup] wait_for_playout FAILED: "
+                      f"{type(exc).__name__}: {exc}  -  closing anyway")
             try:
                 await get_job_context().delete_room()
-            except Exception:
-                pass
+            except Exception as exc:
+                print(f"  [hangup] delete_room FAILED: {type(exc).__name__}: {exc}")
 
         task = asyncio.create_task(_close())
         self._hangup_tasks.add(task)
